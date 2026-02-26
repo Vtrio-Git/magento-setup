@@ -1,0 +1,39 @@
+---
+
+# Web server user/group
+web_user: "{{ sftp_user }}"
+web_group: "{{ sftp_user }}"
+
+# MySQL Configuration
+mysql_root_password: ""
+mysql_config_file: "/etc/mysql/mysql.conf.d/mysqld.cnf"  # Ubuntu/Debian default
+
+# Magento Base URL
+magento_base_url: "http://{{ domain_name }}/"
+magento_root_path: "/home/{{ sftp_user }}/public_html/"
+
+# Database Configuration
+db_host: "localhost"
+
+# Magento Admin Configuration
+magento_admin_firstname: "Admin"
+magento_admin_lastname: "User"
+magento_admin_email: "admin@{{ domain_name }}"
+magento_admin_user: "admin"
+
+# Magento Locale Configuration
+magento_language: "en_US"
+magento_currency: "USD"
+magento_timezone: "America/Chicago"
+
+# Magento Configuration
+magento_use_rewrites: 1
+magento_backend_frontname: "admin"
+
+# OpenSearch/Elasticsearch Configuration
+magento_search_engine: "opensearch"
+opensearch_host: "localhost"
+opensearch_port: 9200
+opensearch_index_prefix: "magento2"
+opensearch_timeout: 15
+opensearch_enable_auth: 1

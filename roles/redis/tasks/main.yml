@@ -1,0 +1,25 @@
+---
+- name: Install Redis (Debian/Ubuntu)
+  apt:
+    name: redis-server
+    state: latest
+  when: is_debian
+  register: apt_result
+  retries: 10             # Number of retries
+  delay: 30               # Delay between retries (in seconds)
+  until: apt_result is success
+
+- name: Start and enable Redis
+  service:
+    name: redis-server
+    state: started
+    enabled: yes
+
+- name: Configure Redis for Magento 2
+  template:
+    src: redis.conf.j2
+    dest: /etc/redis/redis.conf
+    owner: redis
+    group: redis
+    mode: '0644'
+  notify: restart redis

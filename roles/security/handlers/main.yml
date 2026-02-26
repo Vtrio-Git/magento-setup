@@ -1,0 +1,6 @@
+---
+- name: Reload systemd
+  command: systemctl daemon-reload
+
+- name: Reload sysctl
+  command: sysctl --system

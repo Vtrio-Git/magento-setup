@@ -1,0 +1,49 @@
+---
+- name: Magento 2 Server Setup
+  hosts: all
+  become: yes
+  vars_files:
+    - group_vars/all.yml
+
+# Run the os_detect role first to make variables available for all other roles
+  pre_tasks:
+    - name: Include os_detect role
+      include_role:
+        name: os_detect
+      tags: always
+
+# Ensure variables are shared between roles
+    - name: Set global OS variables
+      set_fact:
+        is_debian: "{{ is_debian | default(ansible_os_family == 'Debian') }}"
+        is_redhat: "{{ is_redhat | default(ansible_os_family == 'RedHat') }}"
+        os_family: "{{ os_family | default(ansible_os_family) }}"
+      tags: always
+
+
+  roles:
+    - common
+    - security
+    - nginx
+    - php
+    - mysql
+    - composer
+    - redis
+    - varnish
+    - opensearch
+    - magento
+    - magento-install
+    - finial
+    - display
+
+  post_tasks:
+    - name: Save Magento credentials to file for Jenkins
+      copy:
+        content: |
+          WEBSITE_URL={{ magento_base_url }}
+          ADMIN_URL={{ magento_base_url }}{{ magento_backend_frontname }}
+          ADMIN_USER={{ magento_admin_user }}
+          ADMIN_PASSWORD={{ magento_backend_password }}
+        dest: "{{ playbook_dir }}/magento_credentials.properties"
+      delegate_to: localhost
+      run_once: true

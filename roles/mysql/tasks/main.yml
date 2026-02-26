@@ -1,0 +1,72 @@
+---
+- name: Install MySQL Server (Ubuntu)
+  apt:
+    name: mysql-server
+    state: present
+  when: is_debian
+
+
+- name: Start and enable MySQL service
+  service:
+    name: mysql
+    state: started
+    enabled: yes
+
+- name: Create my.cnf file for root user
+  template:
+    src: root_my.cnf.j2
+    dest: /root/.my.cnf
+    owner: root
+    group: root
+    mode: '0600'
+
+- name: Set MySQL root password
+  mysql_user:
+    name: root
+    password: "{{ mysql_root_password }}"
+    host: "%"
+    state: present
+    login_unix_socket: /var/run/mysqld/mysqld.sock
+  become: true
+  ignore_errors: yes
+
+- name: Create database for Magento
+  mysql_db:
+    name: "{{ db_name }}"
+    state: present
+    login_unix_socket: /var/run/mysqld/mysqld.sock  
+
+- name: Create database user for Magento
+  mysql_user:
+    name: "{{ db_user }}"
+    password: "{{ db_password }}"
+    priv: "{{ db_name }}.*:ALL"
+    host: "%"
+    state: present
+    login_unix_socket: /var/run/mysqld/mysqld.sock  
+
+- name: Persist MySQL config
+  ansible.builtin.lineinfile:
+    path: /etc/mysql/mysql.conf.d/mysqld.cnf
+    regexp: '^log_bin_trust_function_creators'
+    line: 'log_bin_trust_function_creators = 1'
+    insertafter: '^\[mysqld\]'
+  notify: restart mysql
+
+
+- name: Optimize MySQL for Magento 2
+  template:
+    src: mysql-magento2-optimization.cnf.j2
+    dest: /etc/mysql/conf.d/magento2-optimization.cnf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: restart mysql
+
+- name: Ensure log-bin-trust-function-creators is enabled
+  lineinfile:
+    path: /etc/mysql/mysql.conf.d/mysqld.cnf  
+    regexp: '^log-bin-trust-function-creators'
+    line: 'log-bin-trust-function-creators = 1'
+    state: present
+  notify: restart mysql

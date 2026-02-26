@@ -1,0 +1,11 @@
+---
+- name: Save Magento credentials to file for Jenkins
+  copy:
+    content: |
+      WEBSITE_URL={{ magento_base_url }}
+      ADMIN_URL={{ magento_base_url }}{{ magento_backend_frontname }}
+      ADMIN_USER={{ magento_admin_user }}
+      ADMIN_PASSWORD={{ magento_backend_password }}
+    dest: "{{ playbook_dir }}/magento_credentials.properties"
+  delegate_to: localhost
+  run_once: true

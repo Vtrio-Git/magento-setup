@@ -1,0 +1,248 @@
+---
+- name: Set os_base for version 2.x
+  ansible.builtin.set_fact:
+    os_base: "2.x"
+  when: os_version is match("^2\.")
+
+- name: Set os_base for version 3.x
+  ansible.builtin.set_fact:
+    os_base: "3.x"
+  when: os_version is match("^3\.")
+
+- name: Ensure keyrings directory exists
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: "0755"
+
+- name: Download OpenSearch GPG key (2.x)
+  ansible.builtin.get_url:
+    url: "{{ os_apt_key_1 }}"
+    dest: /tmp/opensearch.pgp
+    mode: "0644"
+  when: os_base == "2.x"
+
+- name: Convert key to GPG format (2.x)
+  ansible.builtin.shell: |
+    cat /tmp/opensearch.pgp | gpg --dearmor -o /etc/apt/trusted.gpg.d/opensearch.gpg
+  args:
+    creates: /etc/apt/trusted.gpg.d/opensearch.gpg
+  when: os_base == "2.x"
+
+- name: Add OpenSearch APT repository (2.x)
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/opensearch.list
+    content: "{{ os_apt_repo2 }}"
+    mode: "0644"
+  when: os_base == "2.x"
+
+- name: Update apt cache (2.x)
+  ansible.builtin.apt:
+    update_cache: yes
+  when: os_base == "2.x"
+
+- name: Install OpenSearch {{ os_version }} (2.x)
+  ansible.builtin.apt:
+    name: "opensearch={{ os_version }}"
+    state: present
+    update_cache: yes
+  environment:
+    OPENSEARCH_INITIAL_ADMIN_PASSWORD: "{{ opensearch_admin_password }}"
+  when: os_base == "2.x"
+
+- name: Download OpenSearch GPG key (3.x)
+  ansible.builtin.get_url:
+    url: "{{ os_apt_key_2 }}"
+    dest: /tmp/opensearch.pgp
+    mode: "0644"
+  when: os_base == "3.x"
+
+- name: Convert key to GPG format (3.x)
+  ansible.builtin.shell: |
+    cat /tmp/opensearch.pgp | gpg --dearmor -o /etc/apt/keyrings/opensearch.gpg
+  args:
+    creates: /etc/apt/keyrings/opensearch.gpg  
+  when: os_base == "3.x"
+
+- name: Add OpenSearch APT repository (3.x)
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/opensearch-3.x.list
+    content: "deb [signed-by=/etc/apt/keyrings/opensearch.gpg] {{ os_apt_repo3 }}\n"
+    mode: "0644"
+  when: os_base == "3.x"
+
+- name: Update apt cache (3.x)
+  ansible.builtin.apt:
+    update_cache: yes
+  when: os_base == "3.x"
+
+- name: Install OpenSearch {{ os_version }} (3.x)
+  ansible.builtin.apt:
+    name: "opensearch={{ os_version }}"
+    state: present
+    update_cache: yes
+  environment:
+    OPENSEARCH_INITIAL_ADMIN_PASSWORD: "{{ opensearch_admin_password }}"
+  when: os_base == "3.x"
+
+- name: Create OpenSearch temp directory
+  ansible.builtin.file:
+    path: /var/lib/opensearch/tmp
+    state: directory
+    owner: opensearch
+    group: opensearch
+    mode: '0750'
+
+- name: Configure OpenSearch to use custom temp directory
+  ansible.builtin.lineinfile:
+    path: /etc/opensearch/jvm.options
+    line: "{{ item }}"
+    state: present
+  loop:
+    - "-Djna.tmpdir=/var/lib/opensearch/tmp"
+    - "-Djava.io.tmpdir=/var/lib/opensearch/tmp"
+
+- name: Set JVM heap size based on available memory
+  ansible.builtin.lineinfile:
+    path: /etc/opensearch/jvm.options
+    regexp: "{{ item.regexp }}"
+    line: "{{ item.line }}"
+    state: present
+  loop:
+    - { regexp: '^-Xms', line: '-Xms1g' }
+    - { regexp: '^-Xmx', line: '-Xmx1g' }
+
+- name: Ensure OpenSearch has proper limits
+  ansible.builtin.lineinfile:
+    path: /etc/security/limits.conf
+    line: "{{ item }}"
+    state: present
+  loop:
+    - "opensearch soft nofile 65535"
+    - "opensearch hard nofile 65535"
+    - "opensearch soft nproc 4096"
+    - "opensearch hard nproc 4096"
+
+- name: Create OpenSearch systemd override directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/opensearch.service.d
+    state: directory
+    mode: '0755'
+
+- name: Configure OpenSearch systemd overrides
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/opensearch.service.d/override.conf
+    content: |
+      [Service]
+      LimitNOFILE=65535
+      LimitNPROC=4096
+      TimeoutStartSec=300
+      Environment="OPENSEARCH_TMPDIR=/var/lib/opensearch/tmp"
+    mode: '0644'
+  register: systemd_override
+
+- name: Set vm.max_map_count for OpenSearch
+  ansible.builtin.sysctl:
+    name: vm.max_map_count
+    value: '262144'
+    state: present
+    sysctl_set: yes
+    reload: yes
+
+- name: Disable swappiness for better OpenSearch performance
+  ansible.builtin.sysctl:
+    name: vm.swappiness
+    value: '1'
+    state: present
+    sysctl_set: yes
+    reload: yes
+
+- name: Ensure OpenSearch data directory exists with correct permissions
+  ansible.builtin.file:
+    path: /var/lib/opensearch
+    state: directory
+    owner: opensearch
+    group: opensearch
+    mode: '0755'
+
+- name: Ensure OpenSearch log directory exists with correct permissions
+  ansible.builtin.file:
+    path: /var/log/opensearch
+    state: directory
+    owner: opensearch
+    group: opensearch
+    mode: '0755'
+
+- name: Set permissions on OpenSearch config directory
+  ansible.builtin.file:
+    path: /etc/opensearch
+    state: directory
+    owner: opensearch
+    group: opensearch
+    mode: '0750'
+    recurse: yes
+
+- name: Configure OpenSearch
+  ansible.builtin.template:
+    src: opensearch.yml.j2
+    dest: /etc/opensearch/opensearch.yml
+    owner: opensearch
+    group: opensearch
+    mode: '0640'
+  register: opensearch_config
+
+- name: Reload systemd daemon
+  ansible.builtin.systemd:
+    daemon_reload: yes
+  when: opensearch_config.changed or systemd_override.changed
+
+- name: Stop OpenSearch if running (to apply config changes)
+  ansible.builtin.systemd:
+    name: opensearch
+    state: stopped
+  failed_when: false
+  when: opensearch_config.changed or systemd_override.changed
+
+- name: Remove any lock files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/lib/opensearch/nodes/0/node.lock
+    - /var/lib/opensearch/nodes/node.lock
+  failed_when: false
+
+- name: Enable and start OpenSearch service
+  ansible.builtin.systemd:
+    name: opensearch
+    enabled: yes
+    state: started
+    daemon_reload: yes
+  register: opensearch_service
+  until: opensearch_service is succeeded
+  retries: 3
+  delay: 30
+
+- name: Wait for OpenSearch to be ready
+  ansible.builtin.wait_for:
+    host: localhost
+    port: 9200
+    delay: 10
+    timeout: 120
+  when: opensearch_service is succeeded
+
+- name: Check OpenSearch cluster health
+  ansible.builtin.uri:
+    url: "http://localhost:9200/_cluster/health"
+    method: GET
+    status_code: 200
+  register: opensearch_health
+  retries: 5
+  delay: 10
+  until: opensearch_health.status == 200
+  ignore_errors: yes
+
+- name: Display OpenSearch health
+  ansible.builtin.debug:
+    var: opensearch_health.json
+  when: opensearch_health is succeeded

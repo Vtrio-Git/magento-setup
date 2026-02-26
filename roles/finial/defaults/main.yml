@@ -1,0 +1,4 @@
+---
+magento_user: "{{ sftp_user }}"
+magento_home: "/home/{{ sftp_user }}"
+magento_docroot: "/home/{{ sftp_user }}/public_html"

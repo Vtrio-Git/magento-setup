@@ -1,0 +1,31 @@
+---
+- name: Gather OS facts
+  setup:
+    gather_subset:
+      - '!all'
+      - '!min'
+      - 'system'
+
+- name: Set OS variables
+  set_fact:
+    is_debian: "{{ ansible_os_family == 'Debian' }}"
+    is_ubuntu: "{{ ansible_distribution == 'Ubuntu' }}"
+    is_redhat: "{{ ansible_os_family == 'RedHat' }}"
+    is_centos: "{{ ansible_distribution == 'CentOS' }}"
+    os_family: "{{ ansible_os_family }}"
+    os_distribution: "{{ ansible_distribution }}"
+    os_version: "{{ ansible_distribution_version }}"
+    os_major_version: "{{ ansible_distribution_major_version }}"
+    package_manager: "{{ 'apt' if ansible_os_family == 'Debian' else 'yum' if ansible_os_family == 'RedHat' else 'unknown' }}"
+  # Make these variables persist across plays
+  vars:
+    ansible_facts_cache_timeout: 86400
+
+- name: Print detected OS information
+  debug:
+    msg: >
+      OS Detection complete:
+      Family: {{ os_family }}
+      Distribution: {{ os_distribution }}
+      Version: {{ os_version }}
+      Using package manager: {{ package_manager }}

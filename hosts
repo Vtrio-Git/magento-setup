@@ -1,0 +1,2 @@
+[magento_servers]
+64.202.116.163 ansible_user=secure ansible_password=vtrio123c

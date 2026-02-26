@@ -1,0 +1,140 @@
+---
+# FIRST: Stop unattended-upgrades before any apt operations
+- name: Ensure unattended-upgrades is not blocking APT
+  when: is_debian
+  block:
+
+    - name: Stop unattended-upgrades service
+      ansible.builtin.service:
+        name: unattended-upgrades
+        enabled: false
+        state: stopped
+      ignore_errors: true
+
+    - name: Kill unattended-upgrades and apt processes
+      ansible.builtin.shell: |
+        pkill -9 -f unattended-upgr || true
+        pkill -9 -f apt.systemd.daily || true
+        pkill -9 -f "apt-get|dpkg" || true
+      changed_when: false
+      ignore_errors: true
+
+    - name: Remove stale dpkg locks
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /var/lib/dpkg/lock-frontend
+        - /var/lib/dpkg/lock
+        - /var/lib/apt/lists/lock
+        - /var/cache/apt/archives/lock
+      ignore_errors: true
+
+    - name: Reconfigure dpkg if needed
+      ansible.builtin.command: dpkg --configure -a
+      changed_when: false
+      ignore_errors: true
+
+    - name: Wait for locks to clear
+      ansible.builtin.pause:
+        seconds: 5
+
+# THEN: Update apt cache
+- name: Update apt cache
+  ansible.builtin.apt:
+    update_cache: yes
+    cache_valid_time: 3600
+  register: apt_update
+  retries: 3
+  delay: 10
+  until: apt_update is success
+  when: is_debian
+
+- name: Create APT keyrings directory
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: '0755'
+  when: is_debian
+
+# Remove duplicate apt cache update task - you already have one above
+
+- name: Install common packages (Debian/Ubuntu)
+  ansible.builtin.apt:
+    name:
+      - software-properties-common
+      - ca-certificates
+      - curl
+      - gnupg
+      - lsb-release
+      - zip
+      - unzip
+      - git
+      - acl
+    state: present
+  when: is_debian
+  register: common_pkgs
+  retries: 5
+  delay: 10
+  until: common_pkgs is succeeded
+
+- name: Install Python MySQL module for Ansible
+  ansible.builtin.apt:
+    name: python3-pymysql
+    state: present
+  when: is_debian
+
+- name: Create SFTP user
+  ansible.builtin.user:
+    name: "{{ sftp_user }}"
+    password: "{{ sftp_password | password_hash('sha512') }}"
+    shell: /bin/bash
+    home: "/home/{{ sftp_user }}"
+    create_home: yes
+    system: no
+  when:
+    - sftp_user is defined
+    - sftp_password is defined
+
+- name: Create SFTP directories
+  ansible.builtin.file:
+    path: "/home/{{ sftp_user }}/{{ item }}"
+    state: directory
+    owner: "{{ sftp_user }}"
+    group: "{{ sftp_user }}"
+    mode: '0750'
+  loop:
+    - public_html
+    - logs
+    - tmp
+  when: sftp_user is defined
+
+- name: Lock home directory permissions
+  ansible.builtin.file:
+    path: "/home/{{ sftp_user }}"
+    owner: "{{ sftp_user }}"
+    group: "{{ sftp_user }}"
+    mode: '0711'
+  when: sftp_user is defined
+
+- name: Secure /home permissions
+  ansible.builtin.file:
+    path: /home
+    mode: '0711'
+
+- name: Enforce ownership recursively on SFTP home
+  ansible.builtin.file:
+    path: "/home/{{ sftp_user }}"
+    owner: "{{ sftp_user }}"
+    group: "{{ sftp_user }}"
+    recurse: yes
+  when: sftp_user is defined
+
+- name: Configure password-less sudo for nginx control
+  ansible.builtin.lineinfile:
+    path: "/etc/sudoers.d/{{ sftp_user }}"
+    line: "{{ sftp_user }} ALL=(ALL) NOPASSWD: /bin/systemctl restart nginx, /bin/systemctl reload nginx"
+    create: yes
+    mode: '0440'
+    validate: 'visudo -cf %s'
+  when: sftp_user is defined

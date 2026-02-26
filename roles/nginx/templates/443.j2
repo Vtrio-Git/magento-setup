@@ -1,0 +1,37 @@
+# Banned locations (only reached if the earlier PHP entry point regexes don't match)
+location ~* (\.php$|\.phtml$|\.htaccess$|\.htpasswd$|\.git) {
+    deny all;
+}
+
+location /skin/ {
+	error_page 404  https://{{ domain_name }}no-route;
+	try_files $uri =404;
+         fastcgi_pass   unix:/run/php/php-{{ sftp_user }}.sock;
+    fastcgi_buffers 16 16k;
+    fastcgi_buffer_size 32k;
+
+    fastcgi_param  PHP_FLAG  "session.auto_start=off \n suhosin.session.cryptua=off";
+    fastcgi_param  PHP_VALUE "memory_limit=8000M \n max_execution_time=18000";
+    fastcgi_read_timeout 600s;
+    fastcgi_connect_timeout 600s;
+    fastcgi_param SCRIPT_FILENAME $request_filename;
+    fastcgi_index  index.php;
+    include        fastcgi_params;
+}
+
+location /js/ {
+	error_page 404  https://{{ domain_name }}/no-route;
+        try_files $uri =404;
+         fastcgi_pass   unix:/run/php/php-{{ sftp_user }}.sock;
+    fastcgi_buffers 16 16k;
+    fastcgi_buffer_size 32k;
+
+    fastcgi_param  PHP_FLAG  "session.auto_start=off \n suhosin.session.cryptua=off";
+    fastcgi_param  PHP_VALUE "memory_limit=8000M \n max_execution_time=18000";
+    fastcgi_read_timeout 600s;
+    fastcgi_connect_timeout 600s;
+    fastcgi_param SCRIPT_FILENAME $request_filename;
+    fastcgi_index  index.php;
+    include        fastcgi_params;
+}
+

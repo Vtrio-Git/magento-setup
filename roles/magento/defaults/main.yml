@@ -1,0 +1,14 @@
+---
+# Magento repository configuration
+magento_repo_url: "https://repo.magento.com/"
+
+# Magento version to install (default)
+magento_version: "2.4.8"
+
+# Magento authentication keys (REQUIRED - must be provided)
+magento_public_key: ""
+magento_private_key: ""
+
+
+# Domain configuration
+domain_name: ""

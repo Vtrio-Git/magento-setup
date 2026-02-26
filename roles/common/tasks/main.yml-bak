@@ -1,0 +1,188 @@
+---
+- name: Ensure APT is ready for package operations
+  when: is_debian
+  block:
+
+    - name: Check if unattended-upgrades is running
+      ansible.builtin.shell: systemctl is-active unattended-upgrades || echo "inactive"
+      register: unattended_status
+      changed_when: false
+      failed_when: false
+
+    - name: Wait for unattended-upgrades to complete naturally
+      ansible.builtin.shell: |
+        timeout=300
+        while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do
+          echo "Waiting for apt lock to be released..."
+          sleep 5
+          timeout=$((timeout - 5))
+          if [ $timeout -le 0 ]; then
+            echo "Timeout waiting for lock"
+            exit 1
+          fi
+        done
+      register: wait_result
+      changed_when: false
+      failed_when: false
+
+    - name: Force stop unattended-upgrades if still locked
+      when: wait_result.rc != 0
+      block:
+
+        - name: Stop unattended-upgrades service
+          ansible.builtin.systemd:
+            name: unattended-upgrades
+            state: stopped
+          ignore_errors: true
+
+        - name: Terminate apt-related processes gracefully
+          ansible.builtin.shell: |
+            pkill -TERM -f unattended-upgr || true
+            pkill -TERM -f apt.systemd.daily || true
+          changed_when: false
+          ignore_errors: true
+
+        - name: Wait for graceful termination
+          ansible.builtin.pause:
+            seconds: 5
+
+        - name: Force kill if still running
+          ansible.builtin.shell: |
+            pkill -9 -f unattended-upgr || true
+            pkill -9 -f apt.systemd.daily || true
+          changed_when: false
+          ignore_errors: true
+          when: wait_result.rc != 0
+
+        - name: Remove stale dpkg locks
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /var/lib/dpkg/lock-frontend
+            - /var/lib/dpkg/lock
+            - /var/lib/apt/lists/lock
+            - /var/cache/apt/archives/lock
+          ignore_errors: true
+
+        - name: Reconfigure dpkg
+          ansible.builtin.command: dpkg --configure -a
+          register: dpkg_configure
+          changed_when: dpkg_configure.rc == 0
+          failed_when: false
+
+    - name: Final verification that locks are cleared
+      ansible.builtin.wait_for:
+        path: "{{ item }}"
+        state: absent
+        timeout: 30
+      loop:
+        - /var/lib/dpkg/lock-frontend
+        - /var/lib/dpkg/lock
+      ignore_errors: false
+
+    - name: Update apt cache
+      ansible.builtin.apt:
+        update_cache: yes
+        cache_valid_time: 3600
+      retries: 3
+      delay: 5
+      register: apt_update
+      until: apt_update is success
+
+- name: Create APT keyrings directory
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: '0755'
+  when: is_debian
+
+- name: Update APT cache
+  ansible.builtin.apt:
+    update_cache: yes
+    cache_valid_time: 3600
+  when: is_debian
+  retries: 5
+  delay: 10
+  until: apt_cache_update is succeeded
+  register: apt_cache_update
+
+- name: Install common packages (Debian/Ubuntu)
+  ansible.builtin.apt:
+    name:
+      - software-properties-common
+      - ca-certificates
+      - curl
+      - gnupg
+      - lsb-release
+      - zip
+      - unzip
+      - git
+      - acl
+    state: present
+  when: is_debian
+  retries: 5
+  delay: 10
+  until: common_pkgs is succeeded
+  register: common_pkgs
+
+- name: Install Python MySQL module for Ansible
+  ansible.builtin.apt:
+    name: python3-pymysql
+    state: present
+  when: is_debian
+
+- name: Create SFTP user
+  ansible.builtin.user:
+    name: "{{ sftp_user }}"
+    password: "{{ sftp_password | password_hash('sha512') }}"
+    shell: /bin/bash
+    home: "/home/{{ sftp_user }}"
+    create_home: yes
+    system: no
+  when:
+    - sftp_user is defined
+    - sftp_password is defined
+
+- name: Create SFTP directories
+  ansible.builtin.file:
+    path: "/home/{{ sftp_user }}/{{ item }}"
+    state: directory
+    owner: "{{ sftp_user }}"
+    group: "{{ sftp_user }}"
+    mode: '0750'
+  loop:
+    - public_html
+    - logs
+    - tmp
+  when: sftp_user is defined
+
+- name: Lock home directory permissions
+  ansible.builtin.file:
+    path: "/home/{{ sftp_user }}"
+    owner: "{{ sftp_user }}"
+    group: "{{ sftp_user }}"
+    mode: '0711'
+  when: sftp_user is defined
+
+- name: Secure /home permissions
+  ansible.builtin.file:
+    path: /home
+    mode: '0711'
+
+- name: Enforce ownership recursively on SFTP home
+  ansible.builtin.file:
+    path: "/home/{{ sftp_user }}"
+    owner: "{{ sftp_user }}"
+    group: "{{ sftp_user }}"
+    recurse: yes
+  when: sftp_user is defined
+
+- name: Configure password-less sudo for nginx control
+  ansible.builtin.lineinfile:
+    path: "/etc/sudoers.d/{{ sftp_user }}"
+    line: "{{ sftp_user }} ALL=(ALL) NOPASSWD: /bin/systemctl restart nginx, /bin/systemctl reload nginx"
+    create: yes
+    mode: '0440'
+    validate: 'visudo -cf %s'
+  when: sftp_user is defined

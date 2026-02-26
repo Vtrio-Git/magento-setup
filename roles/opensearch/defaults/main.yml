@@ -1,0 +1,6 @@
+---
+# Download URLs based on version
+os_apt_key_1 : "https://artifacts.opensearch.org/publickeys/opensearch.pgp"
+os_apt_key_2: "https://artifacts.opensearch.org/publickeys/opensearch-release.pgp"
+os_apt_repo2: "deb https://artifacts.opensearch.org/releases/bundle/opensearch/2.x/apt stable main"
+os_apt_repo3: "https://artifacts.opensearch.org/releases/bundle/opensearch/3.x/apt stable main"

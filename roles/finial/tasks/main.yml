@@ -1,0 +1,49 @@
+---
+# ---- HOME DIRECTORY (nginx must traverse but not list) ----
+- name: Set permissions on Magento home directory
+  ansible.builtin.shell:
+    cmd: "chmod 0751 {{ magento_home }} && chown {{ magento_user }}:{{ magento_user }} {{ magento_home }}"
+
+# ---- DOCUMENT ROOT (nginx must read) ----
+- name: Set permissions on public_html
+  ansible.builtin.shell:
+    cmd: "chmod 0755 {{ magento_docroot }} && chown {{ magento_user }}:{{ magento_user }} {{ magento_docroot }}"
+
+# ---- Magento pub directory ----
+- name: Ensure pub directory permissions
+  ansible.builtin.shell:
+    cmd: "mkdir -p {{ magento_docroot }}/pub && chmod 0755 {{ magento_docroot }}/pub && chown {{ magento_user }}:{{ magento_user }} {{ magento_docroot }}/pub"
+
+# ---- LOGS (nginx writes logs here) ----
+- name: Set permissions on logs directory
+  ansible.builtin.shell:
+    cmd: "mkdir -p {{ magento_home }}/logs && chmod 0750 {{ magento_home }}/logs && chown {{ magento_user }}:{{ magento_user }} {{ magento_home }}/logs"
+
+# ---- TMP directory for PHP uploads/sessions ----
+- name: Set permissions on tmp directory
+  ansible.builtin.shell:
+    cmd: "mkdir -p {{ magento_home }}/tmp && chmod 0700 {{ magento_home }}/tmp && chown {{ magento_user }}:{{ magento_user }} {{ magento_home }}/tmp"
+
+# ---- Fix ownership recursively (safe & idempotent) ----
+- name: Ensure ownership of Magento files
+  ansible.builtin.command:
+    cmd: "chown -R {{ magento_user }}:{{ magento_user }} {{ magento_home }}"
+
+# ---- Magento writable directories (secure) ----
+- name: Set writable permissions for Magento var
+  ansible.builtin.shell:
+    cmd: "chown -R {{ magento_user }}:{{ magento_user }} {{ magento_docroot }}/var && chmod -R 0750 {{ magento_docroot }}/var"
+
+- name: Set writable permissions for Magento media
+  ansible.builtin.shell:
+    cmd: "chown -R {{ magento_user }}:{{ magento_user }} {{ magento_docroot }}/pub/media && chmod -R 0755 {{ magento_docroot }}/pub/media"
+
+- name: Set writable permissions for Magento static
+  ansible.builtin.shell:
+    cmd: "chown -R {{ magento_user }}:{{ magento_user }} {{ magento_docroot }}/pub/static && chmod -R 0755 {{ magento_docroot }}/pub/static"
+
+
+- name: Reboot the server
+  ansible.builtin.reboot:
+    reboot_timeout: 600
+

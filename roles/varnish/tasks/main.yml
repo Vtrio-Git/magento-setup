@@ -1,0 +1,32 @@
+---
+
+- name: Install Varnish
+  ansible.builtin.apt:
+    name: varnish
+    state: present
+  when: is_debian
+
+- name: Install Varnish
+  package:
+    name: varnish
+    state: present
+
+- name: Configure Varnish for Magento 2
+  template:
+    src: varnish-default.j2
+    dest: /etc/varnish/default.vcl
+    owner: root
+    group: root
+    mode: '0644'
+  notify: restart varnish
+
+- name: Configure Varnish service parameters
+  template:
+    src: varnish.service.j2
+    dest: /etc/systemd/system/varnish.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - reload systemd
+    - restart varnish

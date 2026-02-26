@@ -1,0 +1,67 @@
+---
+
+- name: Install Nginx from Ubuntu repositories
+  ansible.builtin.apt:
+    name: nginx
+    state: present
+
+- name: Install Nginx
+  package:
+    name: nginx
+    state: latest
+
+- name: Configure Nginx for default (HTTP)
+  template:
+    src: default.j2
+    dest: /etc/nginx/sites-available/default
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Configure Nginx for Magento 2 (HTTP)
+  template:
+    src: magento2_http.conf.j2
+    dest: /etc/nginx/sites-available/{{ domain_name }}.conf
+    owner: root
+    group: root
+    mode: '0644'
+- name: Configure Nginx for Magento 2 (HTTP)
+  template:
+    src: 8080.j2
+    dest: /etc/nginx/sites-available/8080.conf
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Configure Nginx for Magento 2 (HTTPS)
+  template:
+    src: 443.j2
+    dest: /etc/nginx/sites-available/443.conf
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Create HTTPS template
+  template:
+    src: magento2_https.conf.j2
+    dest: /etc/nginx/sites-available/{{ domain_name }}_https.conf
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Enable site configuration (Debian/Ubuntu)
+  file:
+    src: /etc/nginx/sites-available/{{ domain_name }}.conf
+    dest: /etc/nginx/sites-enabled/{{ domain_name }}.conf
+    state: link
+  when: is_debian
+  notify: restart nginx
+
+- name: Optimize Nginx for Magento 2
+  template:
+    src: nginx_magento2_optimization.conf.j2
+    dest: /etc/nginx/conf.d/magento2_optimization.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: restart nginx

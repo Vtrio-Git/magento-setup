@@ -1,0 +1,46 @@
+---
+- name: Kernel hardening sysctl
+  copy:
+    dest: /etc/sysctl.d/99-hosting-security.conf
+    content: |
+      fs.protected_symlinks = 1
+      fs.protected_hardlinks = 1
+      fs.suid_dumpable = 0
+      kernel.kptr_restrict = 2
+      kernel.dmesg_restrict = 1
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload sysctl
+
+- name: Mount /tmp as tmpfs
+  copy:
+    dest: /etc/systemd/system/tmp.mount
+    content: |
+      [Unit]
+      Description=Temporary Directory (/tmp)
+      ConditionPathIsSymbolicLink=!/tmp
+      DefaultDependencies=no
+      Conflicts=umount.target
+      Before=local-fs.target umount.target
+      After=swap.target
+
+      [Mount]
+      What=tmpfs
+      Where=/tmp
+      Type=tmpfs
+      Options=mode=1777,strictatime,noexec,nosuid,nodev
+
+      [Install]
+      WantedBy=local-fs.target
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd
+
+- name: Enable and start tmp.mount
+  systemd:
+    name: tmp.mount
+    enabled: yes
+    state: started
+    daemon_reload: yes

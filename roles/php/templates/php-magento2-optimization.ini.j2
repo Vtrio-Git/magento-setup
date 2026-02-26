@@ -1,0 +1,19 @@
+; Magento 2 optimized PHP settings
+memory_limit = 756M
+max_execution_time = 600
+zlib.output_compression = On
+realpath_cache_size = 10M
+realpath_cache_ttl = 7200
+upload_max_filesize = 64M
+post_max_size = 64M
+max_input_vars = 3000
+
+; OpCache settings
+opcache.enable = 1
+opcache.memory_consumption = 256
+opcache.interned_strings_buffer = 8
+opcache.max_accelerated_files = 60000
+opcache.validate_timestamps = 1
+opcache.save_comments = 1
+opcache.enable_file_override = 1
+opcache.revalidate_freq = 2

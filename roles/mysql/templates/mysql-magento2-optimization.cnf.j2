@@ -1,0 +1,31 @@
+[mysqld]
+# Optimizations for Magento 2
+innodb_buffer_pool_size = 1G
+innodb_log_file_size = 256M
+max_allowed_packet = 64M
+table_open_cache = 2000
+
+# Query cache disabled in MySQL 8.0+
+#query_cache_type = 0
+#query_cache_size = 0
+log_bin_trust_function_creators = 1
+
+# InnoDB settings
+innodb_flush_log_at_trx_commit = 2
+innodb_flush_method = O_DIRECT
+innodb_file_per_table = 1
+
+# Connection settings
+max_connections = 500
+thread_cache_size = 10
+
+# Temp tables
+tmp_table_size = 64M
+max_heap_table_size = 64M
+
+# Search optimization
+ft_min_word_len = 3
+
+# Default character set
+character-set-server = utf8mb4
+collation-server = utf8mb4_0900_ai_ci

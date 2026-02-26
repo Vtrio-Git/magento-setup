@@ -1,0 +1,51 @@
+---
+- name: Add PHP repository (Debian/Ubuntu)
+  apt_repository:
+    repo: ppa:ondrej/php
+    state: present
+  when: is_debian
+
+- name: "Install PHP {{ php_version }} packages"
+  package:
+    name:
+      - "php{{ php_version }}"
+      - "php{{ php_version }}-fpm"
+      - "php{{ php_version }}-common"
+      - "php{{ php_version }}-cli"
+      - "php{{ php_version }}-curl"
+      - "php{{ php_version }}-gd"
+      - "php{{ php_version }}-intl"
+      - "php{{ php_version }}-mbstring"
+      - "php{{ php_version }}-mysqlnd"
+      - "php{{ php_version }}-xml"
+      - "php{{ php_version }}-zip"
+      - "php{{ php_version }}-soap"
+      - "php{{ php_version }}-bcmath"
+      - "php{{ php_version }}-sockets"
+      - "php{{ php_version }}-opcache"
+      - "{{ 'php' + php_version + '-mysql' if is_debian else '' }}"
+    state: present
+
+- name: Set PHP-FPM variables based on OS
+  set_fact:
+    php_fpm_service: "{{ 'php' + php_version + '-fpm' }}"
+    php_fpm_conf_path: "{{ is_debian | ternary('/etc/php/' + php_version, '/etc') }}"
+    php_ini_path: "{{ is_debian | ternary('/etc/php/' + php_version + '/fpm', '/etc/php.d') }}"
+
+- name: Configure PHP-FPM for Magento 2
+  template:
+    src: php-fpm-magento2.conf.j2
+    dest: "/etc/php/{{ php_version }}/fpm/pool.d/{{ sftp_user }}.conf"
+    owner: root
+    group: root
+    mode: '0644'
+  notify: restart php-fpm
+
+- name: Optimize PHP for Magento 2
+  template:
+    src: php-magento2-optimization.ini.j2
+    dest: "{{ php_ini_path }}/conf.d/99-magento2-optimization.ini"
+    owner: root
+    group: root
+    mode: '0644'
+  notify: restart php-fpm

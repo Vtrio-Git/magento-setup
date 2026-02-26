@@ -1,0 +1,253 @@
+---
+# roles/magento-install/tasks/main.yml
+
+# ============================================================================
+# PRE-INSTALLATION CHECKS
+# ============================================================================
+
+- name: Check if Magento is already configured
+  stat:
+    path: "/home/{{ sftp_user }}/public_html/app/etc/env.php"
+  register: magento_configured
+
+- name: Display configuration status
+  debug:
+    msg: "{{ magento_configured.stat.exists | ternary('⚠️  Magento already configured - skipping installation', '⚙️  Proceeding with Magento setup') }}"
+
+- name: Verify Magento installation exists
+  stat:
+    path: "/home/{{ sftp_user }}/public_html/bin/magento"
+  register: magento_bin_exists
+
+- name: Fail if Magento files not found
+  fail:
+    msg: "❌ Magento not found at /home/{{ sftp_user }}/public_html - Please install Magento first"
+  when: not magento_bin_exists.stat.exists
+
+- name: Test MySQL connection
+  shell: |
+    mysql -h {{ db_host }} -u {{ db_user }} -p'{{ db_password }}' -e "SELECT 1;" 2>&1
+  register: mysql_test
+  changed_when: false
+  no_log: true
+  ignore_errors: yes
+
+- name: Display MySQL connection result
+  debug:
+    msg: "{{ mysql_test.rc == 0 | ternary('✅ MySQL connection successful', '❌ MySQL connection failed') }}"
+
+- name: Fail if MySQL connection fails
+  fail:
+    msg: |
+      ❌ Cannot connect to MySQL database!
+      Error: {{ mysql_test.stderr | default('Unknown error') }}
+      
+      Please verify:
+      - MySQL service is running: systemctl status mysql
+      - Database exists: mysql -u root -p -e "SHOW DATABASES;"
+      - User has permissions: mysql -u root -p -e "SHOW GRANTS FOR '{{ db_user }}'@'{{ db_host }}';"
+  when: mysql_test.rc != 0
+
+- name: Ensure required directories exist
+  file:
+    path: "{{ item }}"
+    owner: "{{ sftp_user }}"
+    group: "{{ sftp_user }}"
+    mode: '0755'
+    state: directory
+  loop:
+    - "/home/{{ sftp_user }}/public_html"
+    - "/home/{{ sftp_user }}/logs"
+
+# ============================================================================
+# MAGENTO INSTALLATION (Only if not already configured)
+# ============================================================================
+
+- name: Create Magento setup script
+  copy:
+    content: |
+      #!/bin/bash
+      set -e
+      
+      LOG_FILE="/home/{{ sftp_user }}/logs/magento_setup.log"
+      touch "$LOG_FILE" 2>/dev/null || true
+      exec > >(tee -a "$LOG_FILE") 2>&1
+      
+      cd /home/{{ sftp_user }}/public_html
+      
+      echo ""
+      echo "==========================================="
+      echo "🔧 Magento Setup Installation"
+      echo "==========================================="
+      echo "Started at: $(date)"
+      echo ""
+      
+      php bin/magento setup:install \
+        --base-url='{{ magento_base_url }}' \
+        --db-host='{{ db_host }}' \
+        --db-name='{{ db_name }}' \
+        --db-user='{{ db_user }}' \
+        --db-password='{{ db_password }}' \
+        --admin-firstname='{{ magento_admin_firstname }}' \
+        --admin-lastname='{{ magento_admin_lastname }}' \
+        --admin-email='{{ magento_admin_email }}' \
+        --admin-user='{{ magento_admin_user }}' \
+        --admin-password='{{ magento_backend_password }}' \
+        --language='{{ magento_language }}' \
+        --currency='{{ magento_currency }}' \
+        --timezone='{{ magento_timezone }}' \
+        --use-rewrites={{ magento_use_rewrites }} \
+        --search-engine='{{ magento_search_engine }}' \
+        --opensearch-host='{{ opensearch_host }}' \
+        --opensearch-port={{ opensearch_port }} \
+        --opensearch-timeout={{ opensearch_timeout }} \
+        --backend-frontname='{{ magento_backend_frontname }}' \
+        --cleanup-database
+      
+      SETUP_EXIT=$?
+      
+      echo ""
+      if [ $SETUP_EXIT -eq 0 ]; then
+        echo "==========================================="
+        echo "✅ Magento setup completed successfully!"
+        echo "Completed at: $(date)"
+        echo "==========================================="
+        exit 0
+      else
+        echo "==========================================="
+        echo "❌ Magento setup failed (exit code: $SETUP_EXIT)"
+        echo "Failed at: $(date)"
+        echo "==========================================="
+        exit $SETUP_EXIT
+      fi
+    dest: "/home/{{ sftp_user }}/setup_magento.sh"
+    owner: "{{ web_user }}"
+    group: "{{ web_group }}"
+    mode: '0755'
+  when: not magento_configured.stat.exists
+
+- name: Execute Magento setup:install
+  command: "runuser -u {{ web_user }} -- /home/{{ sftp_user }}/setup_magento.sh"
+  args:
+    chdir: "/home/{{ sftp_user }}/public_html"
+    creates: "/home/{{ sftp_user }}/public_html/app/etc/env.php"
+  register: magento_setup_result
+  async: 1800
+  poll: 10
+  when: not magento_configured.stat.exists
+
+- name: Display setup log location
+  debug:
+    msg: "📄 Full setup log available at: /home/{{ sftp_user }}/logs/magento_setup.log"
+  when: not magento_configured.stat.exists
+
+- name: Verify Magento configuration created
+  stat:
+    path: "/home/{{ sftp_user }}/public_html/app/etc/env.php"
+  register: env_php_verify
+
+- name: Fail if setup incomplete
+  fail:
+    msg: "❌ Magento setup failed - app/etc/env.php not found!"
+  when: 
+    - not magento_configured.stat.exists
+    - not env_php_verify.stat.exists
+
+- name: Clean up setup script
+  file:
+    path: "/home/{{ sftp_user }}/setup_magento.sh"
+    state: absent
+  when: not magento_configured.stat.exists
+
+# ============================================================================
+# POST-INSTALLATION CONFIGURATION (Always runs)
+# ============================================================================
+
+- name: Set ownership on Magento directory
+  file:
+    path: "/home/{{ sftp_user }}/public_html"
+    owner: "{{ sftp_user }}"
+    group: "{{ sftp_user }}"
+    recurse: yes
+    state: directory
+
+- name: Set permissions on Magento directories
+  shell: "find /home/{{ sftp_user }}/public_html -type d -exec chmod 755 {} +"
+
+- name: Set permissions on Magento files
+  shell: "find /home/{{ sftp_user }}/public_html -type f -exec chmod 644 {} +"
+
+- name: Set executable permissions on bin/magento
+  file:
+    path: "/home/{{ sftp_user }}/public_html/bin/magento"
+    mode: '0755'
+
+- name: Set write permissions for var and pub directories
+  file:
+    path: "/home/{{ sftp_user }}/public_html/{{ item }}"
+    owner: "{{ web_user }}"
+    group: "{{ web_group }}"
+    mode: '0775'
+    recurse: yes
+    state: directory
+  loop:
+    - var
+    - pub/static
+    - pub/media
+    - generated
+  ignore_errors: yes
+
+- name: Disable maintenance mode
+  command: "runuser -u {{ web_user }} -- php bin/magento maintenance:disable"
+  args:
+    chdir: "/home/{{ sftp_user }}/public_html"
+  ignore_errors: yes
+
+- name: Run setup:upgrade
+  command: "runuser -u {{ web_user }} -- php bin/magento setup:upgrade"
+  args:
+    chdir: "/home/{{ sftp_user }}/public_html"
+  register: upgrade_result
+  changed_when: "'Nothing to import' not in upgrade_result.stdout"
+
+- name: Compile dependency injection
+  command: "runuser -u {{ web_user }} -- php bin/magento setup:di:compile"
+  args:
+    chdir: "/home/{{ sftp_user }}/public_html"
+  register: compile_result
+  async: 1200
+  poll: 10
+
+- name: Deploy static content
+  command: "runuser -u {{ web_user }} -- php bin/magento setup:static-content:deploy -f {{ magento_language | default('en_US') }}"
+  args:
+    chdir: "/home/{{ sftp_user }}/public_html"
+  register: deploy_result
+  async: 1200
+  poll: 10
+
+- name: Reindex all indexes
+  command: "runuser -u {{ web_user }} -- php bin/magento indexer:reindex"
+  args:
+    chdir: "/home/{{ sftp_user }}/public_html"
+  ignore_errors: yes
+
+- name: Flush cache
+  command: "runuser -u {{ web_user }} -- php bin/magento cache:flush"
+  args:
+    chdir: "/home/{{ sftp_user }}/public_html"
+
+- name: Enable all cache types
+  command: "runuser -u {{ web_user }} -- php bin/magento cache:enable"
+  args:
+    chdir: "/home/{{ sftp_user }}/public_html"
+
+- name: Display Magento admin URL
+  debug:
+    msg: |
+      ✅ Magento installation completed successfully!
+      
+      Admin URL: {{ magento_base_url }}{{ magento_backend_frontname }}
+      Admin User: {{ magento_admin_user }}
+      
+      Please save your credentials securely.

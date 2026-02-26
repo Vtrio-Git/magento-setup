@@ -1,0 +1,10 @@
+---
+- name: Enable and start OpenSearch service (retry on failure)
+  ansible.builtin.systemd:
+    name: opensearch
+    enabled: yes
+    state: started
+  register: opensearch_service
+  until: opensearch_service is succeeded
+  retries: 2
+  delay: 20

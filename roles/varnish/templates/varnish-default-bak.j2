@@ -1,0 +1,282 @@
+vcl 4.1;
+
+import std;
+
+# Backend configuration
+backend default {
+    .host = "127.0.0.1";
+    .port = "8080";
+    .first_byte_timeout = 600s;
+    .between_bytes_timeout = 600s;
+    
+    # Health check
+    .probe = {
+        .url = "/health_check.php";
+        .timeout = 2s;
+        .interval = 5s;
+        .window = 10;
+        .threshold = 5;
+    }
+}
+
+# ACL for purge requests
+acl purge {
+    "localhost";
+    "127.0.0.1";
+    "::1";
+}
+
+# ACL for debuggers
+acl debug {
+    "localhost";
+    "127.0.0.1";
+}
+
+sub vcl_recv {
+    # Handle health checks
+    if (req.url ~ "^/health_check\.php$") {
+        return (pass);
+    }
+
+    # Get real client IP from Cloudflare
+    if (req.http.cf-connecting-ip) {
+        set req.http.X-Forwarded-For = req.http.cf-connecting-ip;
+    }
+
+    # Remove has_js and Google Analytics cookies
+    set req.http.Cookie = regsuball(req.http.Cookie, "(^|;\s*)(__[a-z]+|has_js)=[^;]*", "");
+    set req.http.Cookie = regsuball(req.http.Cookie, "^;\s*", "");
+
+    # Remove empty query strings
+    if (req.url ~ "\?$") {
+        set req.url = regsub(req.url, "\?$", "");
+    }
+
+    # Normalize query string parameters
+    if (req.url ~ "(\?|&)(gclid|cx|ie|cof|siteurl)=") {
+        set req.url = regsuball(req.url, "&(gclid|cx|ie|cof|siteurl)=([^&]*)","");
+        set req.url = regsuball(req.url, "\?(gclid|cx|ie|cof|siteurl)=([^&]*)", "?");
+        set req.url = regsub(req.url, "\?&", "?");
+        set req.url = regsub(req.url, "\?$", "");
+    }
+
+    # Sort query string parameters for better cache hit rate
+    if (req.url ~ "\?") {
+        set req.url = std.querysort(req.url);
+    }
+
+    # Always pass these paths
+    if (req.url ~ "^/(admin|checkout|customer|rest|api|paypal|static/version|media/customer|errors|report)") {
+        return (pass);
+    }
+
+    # Always pass POST, PUT, DELETE requests
+    if (req.method == "POST" || req.method == "PUT" || req.method == "DELETE") {
+        return (pass);
+    }
+
+    # Handle purge requests
+    if (req.method == "PURGE") {
+        if (!client.ip ~ purge) {
+            return (synth(405, "Method not allowed"));
+        }
+        return (purge);
+    }
+
+    # Handle BAN requests (Magento cache flush)
+    if (req.method == "BAN") {
+        if (!client.ip ~ purge) {
+            return (synth(405, "Method not allowed"));
+        }
+        if (req.http.X-Magento-Tags-Pattern) {
+            ban("obj.http.X-Magento-Tags ~ " + req.http.X-Magento-Tags-Pattern);
+        }
+        if (req.http.X-Pool) {
+            ban("obj.http.X-Pool ~ " + req.http.X-Pool);
+        }
+        return (synth(200, "Banned"));
+    }
+
+    # Magento-specific bypasses
+    if (req.http.cookie ~ "private_content_version=") {
+        return (pass);
+    }
+
+    # Remove all cookies for static files and media
+    if (req.url ~ "^/(pub/)?(media|static)/") {
+        unset req.http.Cookie;
+        return (hash);
+    }
+
+    # Don't cache authenticated users
+    if (req.http.Authorization || req.http.Cookie ~ "adminhtml=") {
+        return (pass);
+    }
+
+    # Remove Google Analytics cookies
+    if (req.http.Cookie) {
+        set req.http.Cookie = regsuball(req.http.Cookie, "(^|;\s*)(_ga|_gat|_gid|__utm[a-z]+)=[^;]*", "");
+        set req.http.Cookie = regsuball(req.http.Cookie, "^;\s*", "");
+        
+        if (req.http.Cookie == "") {
+            unset req.http.Cookie;
+        }
+    }
+
+    return (hash);
+}
+
+sub vcl_hash {
+    # Hash based on URL and host
+    hash_data(req.url);
+    
+    if (req.http.host) {
+        hash_data(req.http.host);
+    } else {
+        hash_data(server.ip);
+    }
+
+    # Hash based on SSL/TLS
+    if (req.http.X-Forwarded-Proto) {
+        hash_data(req.http.X-Forwarded-Proto);
+    }
+
+    # Hash based on store code (Magento multi-store)
+    if (req.http.cookie ~ "store=") {
+        hash_data(req.http.cookie);
+    }
+
+    return (lookup);
+}
+
+sub vcl_backend_response {
+    # Set ban-lurker friendly custom headers
+    set beresp.http.X-Url = bereq.url;
+    set beresp.http.X-Host = bereq.http.host;
+
+    # Cache static content longer
+    if (bereq.url ~ "\.(jpg|jpeg|gif|png|ico|css|zip|tgz|gz|rar|bz2|pdf|txt|tar|wav|bmp|rtf|js|flv|swf|svg|woff|woff2|eot|ttf|otf)$") {
+        set beresp.ttl = 7d;
+        unset beresp.http.Set-Cookie;
+    }
+
+    # Don't cache response to POST/PUT/DELETE
+    if (bereq.method == "POST" || bereq.method == "PUT" || bereq.method == "DELETE") {
+        set beresp.ttl = 0s;
+        set beresp.uncacheable = true;
+        return (deliver);
+    }
+
+    # Don't cache response with Set-Cookie header
+    if (beresp.http.Set-Cookie) {
+        set beresp.ttl = 0s;
+        set beresp.uncacheable = true;
+        return (deliver);
+    }
+
+    # Don't cache admin/checkout/customer areas
+    if (bereq.url ~ "^/(admin|checkout|customer|rest|api)") {
+        set beresp.ttl = 0s;
+        set beresp.uncacheable = true;
+        return (deliver);
+    }
+
+    # Cache successful responses
+    if (beresp.status == 200 || beresp.status == 301 || beresp.status == 404) {
+        set beresp.ttl = 1h;
+        set beresp.grace = 6h;
+        
+        # Enable ESI for Magento blocks
+        if (beresp.http.content-type ~ "text/html") {
+            set beresp.do_esi = true;
+        }
+    } else {
+        set beresp.ttl = 0s;
+        set beresp.grace = 1m;
+    }
+
+    # Respect Cache-Control headers from backend
+    if (beresp.http.Cache-Control ~ "private" ||
+        beresp.http.Cache-Control ~ "no-cache" ||
+        beresp.http.Cache-Control ~ "no-store") {
+        set beresp.ttl = 0s;
+        set beresp.uncacheable = true;
+        return (deliver);
+    }
+
+    # Remove unnecessary headers
+    unset beresp.http.X-Powered-By;
+    unset beresp.http.Server;
+    unset beresp.http.X-Varnish;
+    unset beresp.http.Via;
+
+    return (deliver);
+}
+
+sub vcl_deliver {
+    # Add debug headers for cache status
+    if (client.ip ~ debug) {
+        if (obj.hits > 0) {
+            set resp.http.X-Cache = "HIT";
+            set resp.http.X-Cache-Hits = obj.hits;
+        } else {
+            set resp.http.X-Cache = "MISS";
+        }
+        set resp.http.X-Cache-TTL = obj.ttl;
+    }
+
+    # CORS headers for cross-origin requests
+    if (req.http.Origin) {
+        set resp.http.Access-Control-Allow-Origin = req.http.Origin;
+        set resp.http.Access-Control-Allow-Methods = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
+        set resp.http.Access-Control-Allow-Headers = "DNT, X-CustomHeader, Keep-Alive, User-Agent, X-Requested-With, If-Modified-Since, Cache-Control, Content-Type, Authorization, X-Magento-Cache-Id";
+        set resp.http.Access-Control-Allow-Credentials = "true";
+        set resp.http.Access-Control-Expose-Headers = "X-Magento-Cache-Id";
+        set resp.http.Access-Control-Max-Age = "86400";
+    }
+
+    # Remove internal headers
+    unset resp.http.X-Url;
+    unset resp.http.X-Host;
+    unset resp.http.X-Magento-Tags;
+    unset resp.http.X-Pool;
+
+    return (deliver);
+}
+
+sub vcl_hit {
+    if (req.method == "PURGE") {
+        return (synth(200, "Purged"));
+    }
+    return (deliver);
+}
+
+sub vcl_miss {
+    if (req.method == "PURGE") {
+        return (synth(404, "Not in cache"));
+    }
+    return (fetch);
+}
+
+sub vcl_backend_error {
+    # Serve stale content if backend is down
+    if (beresp.status == 503 && bereq.is_bgfetch) {
+        return (abandon);
+    }
+
+    set beresp.http.Content-Type = "text/html; charset=utf-8";
+    synthetic({"
+        <!DOCTYPE html>
+        <html>
+            <head>
+                <title>Service Unavailable</title>
+            </head>
+            <body>
+                <h1>Service Temporarily Unavailable</h1>
+                <p>The server is temporarily unable to service your request. Please try again later.</p>
+            </body>
+        </html>
+    "});
+    
+    return (deliver);
+}

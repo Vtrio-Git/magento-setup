@@ -1,0 +1,9 @@
+---
+- name: restart varnish
+  service:
+    name: varnish
+    state: restarted
+    enabled: yes
+
+- name: reload systemd
+  command: systemctl daemon-reload

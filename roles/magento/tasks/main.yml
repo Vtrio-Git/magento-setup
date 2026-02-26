@@ -1,0 +1,168 @@
+---
+
+- name: Ensure web root directory exists
+  file:
+    path: "/home/{{ sftp_user }}/"
+    state: directory
+    owner: "{{ sftp_user }}"
+    group: "{{ sftp_user  }}"
+    mode: '0750'
+
+- name: Check if Magento is already installed
+  stat:
+    path: "/home/{{ sftp_user }}/public_html/composer.json"
+  register: magento_installed
+
+- name: Display installation status
+  debug:
+    msg: "{{ magento_installed.stat.exists | ternary('⚠️  Magento already exists - skipping installation', '📦 Proceeding with fresh Magento installation') }}"
+
+- name: Create Composer auth.json directory
+  file:
+    path: "/home/{{ sftp_user }}/.composer"
+    state: directory
+    owner: "{{ sftp_user }}"
+    group: "{{ sftp_user }}"
+    mode: '0755'
+  when: not magento_installed.stat.exists
+
+- name: Configure Composer authentication for Magento repository
+  copy:
+    content: |
+      {
+        "http-basic": {
+          "repo.magento.com": {
+            "username": "{{ magento_public_key }}",
+            "password": "{{ magento_private_key }}"
+          }
+        }
+      }
+    dest: "/home/{{ sftp_user }}/.composer/auth.json"
+    owner: "{{ sftp_user }}"
+    group: "{{ sftp_user }}"
+    mode: '0600'
+  when: not magento_installed.stat.exists
+  no_log: true
+
+- name: Create Composer installation script
+  copy:
+    content: |
+      #!/bin/bash
+      set -e
+      
+      echo "==================================================================="
+      echo "📦 Starting Magento {{ magento_version }} installation via Composer"
+      echo "==================================================================="
+      
+      cd /home/{{ sftp_user }}
+      export COMPOSER_HOME=/home/{{ sftp_user }}/.composer
+      export COMPOSER_ALLOW_SUPERUSER=1
+      export COMPOSER_MEMORY_LIMIT=-1
+      
+      echo "🔍 Checking Composer authentication..."
+      if [ -f "$COMPOSER_HOME/auth.json" ]; then
+        echo "✅ auth.json found"
+      else
+        echo "❌ auth.json not found!"
+        exit 1
+      fi
+      
+      echo ""
+      echo "🚀 Running Composer create-project..."
+      echo "This may take 10-30 minutes depending on server speed..."
+      echo ""
+      
+      composer create-project \
+        --repository-url={{ magento_repo_url }} \
+        magento/project-community-edition={{ magento_version }} \
+        public_html \
+        --no-interaction \
+        --no-progress \
+        --prefer-dist
+      
+      echo ""
+      echo "==================================================================="
+      echo "✅ Magento installation completed successfully!"
+      echo "==================================================================="
+    dest: "/home/{{ sftp_user }}/install_magento.sh"
+    owner: "{{ sftp_user }}"
+    group: "{{ sftp_user }}"
+    mode: '0755'
+  when: not magento_installed.stat.exists
+
+- name: Install Magento via Composer (direct execution)
+  shell: |
+    runuser -u {{ sftp_user }} -- /home/{{ sftp_user }}/install_magento.sh
+  args:
+    creates: "/home/{{ sftp_user }}/public_html/composer.json"
+  register: magento_install_result
+  when: not magento_installed.stat.exists
+
+- name: Display Composer installation output
+  debug:
+    var: magento_install_result.stdout_lines
+  when: 
+    - not magento_installed.stat.exists
+    - magento_install_result is defined
+    - magento_install_result.stdout_lines is defined
+
+- name: Check if Magento was installed successfully
+  stat:
+    path: "/home/{{ sftp_user }}/public_html/bin/magento"
+  register: magento_bin_check
+  when: not magento_installed.stat.exists
+
+- name: Fail if Magento installation incomplete
+  fail:
+    msg: "❌ Magento installation failed - bin/magento not found!"
+  when:
+    - not magento_installed.stat.exists
+    - not magento_bin_check.stat.exists
+
+- name: Set proper ownership for Magento files
+  file:
+    path: "/home/{{ sftp_user }}/public_html"
+    owner: "{{ sftp_user }}"
+    group: "{{ sftp_user }}"
+    recurse: yes
+  when: not magento_installed.stat.exists
+
+- name: Set proper permissions for Magento directories
+  shell: |
+    cd /home/{{ sftp_user }}/public_html
+    find var generated vendor pub/static pub/media app/etc -type f -exec chmod g+w {} + 2>/dev/null || true
+    find var generated vendor pub/static pub/media app/etc -type d -exec chmod g+ws {} + 2>/dev/null || true
+    chmod u+x bin/magento
+  args:
+    executable: /bin/bash
+  when: not magento_installed.stat.exists
+  ignore_errors: yes
+
+- name: Remove installation script
+  file:
+    path: "/home/{{ sftp_user }}/install_magento.sh"
+    state: absent
+
+- name: Secure auth.json file
+  file:
+    path: "/home/{{ sftp_user }}/.composer/auth.json"
+    mode: '0600'
+    owner: "{{ sftp_user }}"
+    group: "{{ sftp_user }}"
+
+- name: Display installation completion message
+  debug:
+    msg:
+      - "==================================================================="
+      - "✅ Magento {{ magento_version }} installation completed!"
+      - "==================================================================="
+      - "📁 Installation path: /home/{{ sftp_user }}/public_html"
+      - "🔐 Composer credentials configured"
+      - "👤 Running as user: {{ sftp_user }}"
+      - "🎯 Next steps: Configure Magento installation"
+      - "==================================================================="
+  when: not magento_installed.stat.exists
+
+- name: Reboot the server
+  ansible.builtin.reboot:
+    reboot_timeout: 600

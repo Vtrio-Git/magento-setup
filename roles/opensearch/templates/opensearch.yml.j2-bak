@@ -1,0 +1,51 @@
+########################################
+# OpenSearch Configuration
+# Single-node, Localhost-only, Security Disabled
+########################################
+
+# -------------------------------
+# Cluster & Node Configuration
+# -------------------------------
+cluster.name: opensearch-cluster
+node.name: node-1
+
+# Since it is a single-node cluster
+discovery.type: single-node
+
+# -------------------------------
+# Network
+# -------------------------------
+network.host: 127.0.0.1
+http.port: 9200
+transport.port: 9300
+
+# -------------------------------
+# Paths
+# -------------------------------
+path.data: /var/lib/opensearch
+path.logs: /var/log/opensearch
+
+# -------------------------------
+# Security Plugin Disabled
+# -------------------------------
+plugins.security.disabled: true
+
+# Disable security settings that cause errors when plugin is off
+# (Avoids bootstrap errors)
+plugins.security.ssl.http.enabled: false
+plugins.security.ssl.transport.enabled: false
+plugins.security.allow_unsafe_democertificates: true
+
+# -------------------------------
+# Performance & Heap
+# -------------------------------
+# Default heap size tuning - handled by jvm.options
+# You can modify heap size via variable or auto-detect
+
+# Example (uncomment if you want fixed heap):
+# node.store.allow_mmap: false   # Required when using small heap on some systems
+
+# -------------------------------
+# GC Logging Disabled by default
+# -------------------------------
+# Add your tuning here if needed

@@ -1,0 +1,392 @@
+---
+
+- name: Display Magento setup parameters
+  debug:
+    msg:
+      - "==================================================================="
+      - "⚙️  Configuring Magento Installation"
+      - "==================================================================="
+      - "Domain: {{ domain_name }}"
+      - "Base URL: {{ magento_base_url }}"
+      - "Database Host: {{ db_host }}"
+      - "Database Name: {{ db_name }}"
+      - "Database User: {{ db_user }}"
+      - "Admin User: {{ magento_admin_user }}"
+      - "Admin Email: {{ magento_admin_email }}"
+      - "OpenSearch Host: {{ opensearch_host }}"
+      - "==================================================================="
+
+- name: Check if Magento is already configured
+  stat:
+    path: "/var/www/{{ domain_name }}/public_html/app/etc/env.php"
+  register: magento_configured
+
+- name: Display configuration status
+  debug:
+    msg: "{{ magento_configured.stat.exists | ternary('⚠️  Magento already configured - skipping setup', '⚙️  Proceeding with Magento setup') }}"
+
+- name: Verify Magento installation exists
+  stat:
+    path: "/var/www/{{ domain_name }}/public_html/bin/magento"
+  register: magento_bin_exists
+
+- name: Fail if Magento is not installed
+  fail:
+    msg: "❌ Magento not found at /var/www/{{ domain_name }}/public_html - Please install Magento first"
+  when: not magento_bin_exists.stat.exists
+
+- name: Ensure domain directory is writable by web user
+  file:
+    path: "/var/www/{{ domain_name }}"
+    owner: "{{ web_user | default('www-data') }}"
+    group: "{{ web_group | default('www-data') }}"
+    mode: '0755'
+    state: directory
+
+- name: Create log directory with proper permissions
+  file:
+    path: "/var/www/{{ domain_name }}/logs"
+    owner: "{{ web_user | default('www-data') }}"
+    group: "{{ web_group | default('www-data') }}"
+    mode: '0755'
+    state: directory
+
+- name: Check MySQL socket file location
+  shell: |
+    if [ -S /var/run/mysqld/mysqld.sock ]; then
+      echo "/var/run/mysqld/mysqld.sock"
+    elif [ -S /tmp/mysql.sock ]; then
+      echo "/tmp/mysql.sock"
+    elif [ -S /var/lib/mysql/mysql.sock ]; then
+      echo "/var/lib/mysql/mysql.sock"
+    else
+      mysql -u root -p'{{ mysql_root_password }}' -e "SHOW VARIABLES LIKE 'socket';" 2>/dev/null | grep socket | awk '{print $2}' || echo "/var/run/mysqld/mysqld.sock"
+    fi
+  register: mysql_socket_location
+  changed_when: false
+  no_log: true
+  ignore_errors: yes
+
+- name: Display MySQL socket location
+  debug:
+    msg: "MySQL socket: {{ mysql_socket_location.stdout | default('/var/run/mysqld/mysqld.sock') }}"
+
+- name: Test MySQL connection
+  shell: |
+    mysql -h {{ db_host }} -u {{ db_user }} -p'{{ db_password }}' -e "SELECT 1;" 2>&1
+  register: mysql_test
+  changed_when: false
+  no_log: true
+  ignore_errors: yes
+
+- name: Display MySQL connection test result
+  debug:
+    msg: "{{ mysql_test.rc == 0 | ternary('✅ MySQL connection successful', '❌ MySQL connection failed: ' + (mysql_test.stderr | default('Unknown error'))) }}"
+
+- name: Fail if MySQL connection test fails
+  fail:
+    msg: |
+      ❌ Cannot connect to MySQL database!
+      Error: {{ mysql_test.stderr | default('Unknown error') }}
+      
+      Please verify:
+      - MySQL service is running: systemctl status mysql
+      - Database exists: mysql -u root -p -e "SHOW DATABASES;"
+      - User has permissions: mysql -u root -p -e "SHOW GRANTS FOR '{{ db_user }}'@'localhost';"
+  when: mysql_test.rc != 0
+
+# Fix MySQL binary logging issue for Magento triggers
+- name: Check if MySQL/MariaDB is installed
+  command: which mysql
+  register: mysql_installed
+  ignore_errors: yes
+  changed_when: false
+
+- name: Detect MySQL configuration file location
+  stat:
+    path: "{{ item }}"
+  register: mysql_config_check
+  loop:
+    - /etc/mysql/mysql.conf.d/mysqld.cnf
+    - /etc/mysql/my.cnf
+    - /etc/my.cnf
+  when: mysql_installed.rc == 0
+
+- name: Set MySQL config file path
+  set_fact:
+    mysql_config_path: "{{ item.item }}"
+  loop: "{{ mysql_config_check.results }}"
+  when:
+    - mysql_installed.rc == 0
+    - item.stat.exists is defined
+    - item.stat.exists
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Check MySQL binary logging status
+  shell: |
+    mysql -u root -p'{{ mysql_root_password }}' -e "SHOW VARIABLES LIKE 'log_bin';" 2>/dev/null | grep -i ON || true
+  register: mysql_binlog_check
+  ignore_errors: yes
+  changed_when: false
+  no_log: true
+  when: mysql_installed.rc == 0
+
+- name: Display binary logging status
+  debug:
+    msg: "{{ (mysql_binlog_check.stdout | length > 0) | ternary('⚠️  Binary logging is enabled - configuring log_bin_trust_function_creators', '✅ Binary logging is disabled or not detected') }}"
+  when: mysql_installed.rc == 0
+
+- name: Set log_bin_trust_function_creators globally (runtime)
+  shell: |
+    mysql -u root -p'{{ mysql_root_password }}' -e "SET GLOBAL log_bin_trust_function_creators = 1;" 2>/dev/null || true
+  when:
+    - mysql_installed.rc == 0
+    - mysql_binlog_check.stdout | length > 0
+  no_log: true
+  ignore_errors: yes
+  register: mysql_runtime_config
+
+- name: Check if MySQL config file exists and is writable
+  stat:
+    path: "{{ mysql_config_path }}"
+  register: mysql_config_stat
+  when:
+    - mysql_installed.rc == 0
+    - mysql_config_path is defined
+
+- name: Add log_bin_trust_function_creators to MySQL config (persistent)
+  lineinfile:
+    path: "{{ mysql_config_path }}"
+    line: "log_bin_trust_function_creators = 1"
+    insertafter: "^\\[mysqld\\]"
+    state: present
+    backup: yes
+  when:
+    - mysql_installed.rc == 0
+    - mysql_config_path is defined
+    - mysql_config_stat.stat.exists
+    - mysql_binlog_check.stdout | length > 0
+  notify: restart mysql
+  ignore_errors: yes
+
+- name: Alternative - Add to /etc/mysql/conf.d/ if main config failed
+  copy:
+    content: |
+      [mysqld]
+      log_bin_trust_function_creators = 1
+    dest: /etc/mysql/conf.d/magento.cnf
+    owner: root
+    group: root
+    mode: '0644'
+  when:
+    - mysql_installed.rc == 0
+    - mysql_binlog_check.stdout | length > 0
+  notify: restart mysql
+  ignore_errors: yes
+
+- name: Flush handlers to apply MySQL changes
+  meta: flush_handlers
+  when:
+    - mysql_installed.rc == 0
+    - mysql_binlog_check.stdout | length > 0
+
+- name: Wait for MySQL to be ready after restart
+  wait_for:
+    port: 3306
+    host: "{{ db_host }}"
+    delay: 5
+    timeout: 30
+  when:
+    - mysql_installed.rc == 0
+    - mysql_binlog_check.stdout | length > 0
+  ignore_errors: yes
+
+- name: Verify log_bin_trust_function_creators is set
+  shell: |
+    mysql -u root -p'{{ mysql_root_password }}' -e "SHOW VARIABLES LIKE 'log_bin_trust_function_creators';" 2>/dev/null
+  register: mysql_verify_setting
+  ignore_errors: yes
+  changed_when: false
+  no_log: true
+  when: mysql_installed.rc == 0
+
+- name: Display MySQL configuration status
+  debug:
+    msg: "{{ mysql_verify_setting.stdout }}"
+  when:
+    - mysql_installed.rc == 0
+    - mysql_verify_setting.stdout is defined
+
+- name: Create Magento setup script
+  copy:
+    content: |
+      #!/bin/bash
+      set -e
+      
+      # Log file in logs directory
+      LOG_FILE="/var/www/{{ domain_name }}/logs/magento_setup.log"
+      
+      # Ensure log file exists and is writable
+      touch "$LOG_FILE" 2>/dev/null || true
+      
+      exec > >(tee -a "$LOG_FILE") 2>&1
+      
+      echo "==================================================================="
+      echo "⚙️  Starting Magento Setup and Configuration"
+      echo "Started at: $(date)"
+      echo "==================================================================="
+      echo "Base URL: {{ magento_base_url }}"
+      echo "Database: {{ db_name }}@{{ db_host }}"
+      echo "Admin User: {{ magento_admin_user }}"
+      echo "Search Engine: {{ magento_search_engine }}"
+      echo "OpenSearch Host: {{ opensearch_host }}:{{ opensearch_port }}"
+      echo "==================================================================="
+      
+      cd /var/www/{{ domain_name }}/public_html
+      
+      echo ""
+      echo "🔧 Running Magento setup:install..."
+      echo "This may take 5-15 minutes..."
+      echo ""
+      
+      # Use localhost for MySQL connection
+      DB_HOST="{{ db_host }}"
+      if [ "$DB_HOST" = "localhost" ]; then
+        # Try to use socket if available
+        SOCKET_PATH="{{ mysql_socket_location.stdout | default('/var/run/mysqld/mysqld.sock') }}"
+        if [ -S "$SOCKET_PATH" ]; then
+          echo "Using MySQL socket: $SOCKET_PATH"
+          DB_HOST="localhost:$SOCKET_PATH"
+        else
+          echo "Socket not found, using 127.0.0.1"
+          DB_HOST="127.0.0.1"
+        fi
+      fi
+      
+      echo "Database connection: $DB_HOST"
+      echo ""
+      
+      php bin/magento setup:install \
+        --base-url='{{ magento_base_url }}' \
+        --db-host="$DB_HOST" \
+        --db-name='{{ db_name }}' \
+        --db-user='{{ db_user }}' \
+        --db-password='{{ db_password }}' \
+        --admin-firstname='{{ magento_admin_firstname }}' \
+        --admin-lastname='{{ magento_admin_lastname }}' \
+        --admin-email='{{ magento_admin_email }}' \
+        --admin-user='{{ magento_admin_user }}' \
+        --admin-password='{{ magento_backend_password }}' \
+        --language='{{ magento_language }}' \
+        --currency='{{ magento_currency }}' \
+        --timezone='{{ magento_timezone }}' \
+        --use-rewrites={{ magento_use_rewrites }} \
+        --search-engine='{{ magento_search_engine }}' \
+        --opensearch-host='{{ opensearch_host }}' \
+        --opensearch-port={{ opensearch_port }} \
+        --opensearch-index-prefix='{{ opensearch_index_prefix }}' \
+        --opensearch-timeout={{ opensearch_timeout }} \
+        --opensearch-enable-auth={{ opensearch_enable_auth }} \
+        --backend-frontname='{{ magento_backend_frontname }}' \
+        --cleanup-database
+      
+      SETUP_EXIT=$?
+      
+      if [ $SETUP_EXIT -eq 0 ]; then
+        echo ""
+        echo "==================================================================="
+        echo "✅ Magento setup completed successfully!"
+        echo "Completed at: $(date)"
+        echo "==================================================================="
+        echo ""
+        echo "📝 Important Information:"
+        echo "   Admin URL: {{ magento_base_url }}{{ magento_backend_frontname }}"
+        echo "   Admin Username: {{ magento_admin_user }}"
+        echo "   Admin Email: {{ magento_admin_email }}"
+        echo ""
+        echo "🔐 Security: Please change the admin password after first login!"
+        echo "==================================================================="
+        exit 0
+      else
+        echo ""
+        echo "==================================================================="
+        echo "❌ Magento setup failed with exit code: $SETUP_EXIT"
+        echo "Failed at: $(date)"
+        echo "==================================================================="
+        exit $SETUP_EXIT
+      fi
+    dest: "/var/www/{{ domain_name }}/setup_magento.sh"
+    owner: "{{ web_user | default('www-data') }}"
+    group: "{{ web_group | default('www-data') }}"
+    mode: '0755'
+  when: not magento_configured.stat.exists
+  no_log: false
+
+- name: Execute Magento setup script as web user
+  command: "runuser -u {{ web_user | default('www-data') }} -- /var/www/{{ domain_name }}/setup_magento.sh"
+  args:
+    creates: "/var/www/{{ domain_name }}/public_html/app/etc/env.php"
+  register: magento_setup_result
+  when: not magento_configured.stat.exists
+  changed_when: magento_setup_result.rc == 0
+
+- name: Display Magento setup output
+  debug:
+    var: magento_setup_result.stdout_lines
+  when: 
+    - not magento_configured.stat.exists
+    - magento_setup_result is defined
+    - magento_setup_result.stdout_lines is defined
+
+- name: Display setup log location
+  debug:
+    msg: "📄 Full setup log available at: /var/www/{{ domain_name }}/logs/magento_setup.log"
+  when: not magento_configured.stat.exists
+
+- name: Verify Magento configuration file exists
+  stat:
+    path: "/var/www/{{ domain_name }}/public_html/app/etc/env.php"
+  register: env_php_check
+
+- name: Fail if Magento setup incomplete
+  fail:
+    msg: "❌ Magento setup failed - app/etc/env.php not found!"
+  when:
+    - not magento_configured.stat.exists
+    - magento_setup_result is defined
+    - not env_php_check.stat.exists
+
+- name: Set proper file permissions after setup
+  shell: |
+    cd /var/www/{{ domain_name }}/public_html
+    find var generated vendor pub/static pub/media app/etc -type f -exec chmod g+w {} + 2>/dev/null || true
+    find var generated vendor pub/static pub/media app/etc -type d -exec chmod g+ws {} + 2>/dev/null || true
+  args:
+    executable: /bin/bash
+  when: not magento_configured.stat.exists
+  ignore_errors: yes
+
+- name: Disable Magento maintenance mode (if enabled)
+  command: "runuser -u {{ web_user | default('www-data') }} -- php bin/magento maintenance:disable"
+  args:
+    chdir: "/var/www/{{ domain_name }}/public_html"
+  ignore_errors: yes
+  when: not magento_configured.stat.exists
+
+- name: Display Magento setup completion message
+  debug:
+    msg:
+      - "==================================================================="
+      - "✅ Magento Setup Completed Successfully!"
+      - "==================================================================="
+      - "🌐 Store URL: {{ magento_base_url }}"
+      - "🔐 Admin URL: {{ magento_base_url }}{{ magento_backend_frontname }}"
+      - "👤 Admin User: {{ magento_admin_user }}"
+      - "📧 Admin Email: {{ magento_admin_email }}"
+      - "🔍 Search Engine: {{ magento_search_engine }}"
+      - "📊 OpenSearch: {{ opensearch_host }}:{{ opensearch_port }}"
+      - ""
+      - "⚠️  IMPORTANT: Change admin password after first login!"
+      - "==================================================================="
+  when: not magento_configured.stat.exists

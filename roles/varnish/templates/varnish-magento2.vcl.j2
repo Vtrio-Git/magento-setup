@@ -1,0 +1,176 @@
+vcl 4.0;
+
+import std;
+
+backend default {
+    .host = "127.0.0.1";
+    .port = "8080";
+    .first_byte_timeout = 600s;
+    .connect_timeout = 600s;
+    .between_bytes_timeout = 600s;
+}
+
+# Health check
+#probe healthcheck {
+#    .url = "/health_check.php";
+##    .timeout = 2s;
+#    .interval = 5s;
+#    .window = 10;
+#    .threshold = 5;
+#}
+
+# ACL for purge requests
+acl purge {
+    "localhost";
+    "127.0.0.1";
+}
+
+sub vcl_recv {
+    # Normalize the header, remove the port (in case you're testing this on various TCP ports)
+    set req.http.Host = regsub(req.http.Host, ":[0-9]+", "");
+
+    # Remove the proxy header to mitigate the httpoxy vulnerability
+    unset req.http.proxy;
+
+    # Normalize the query arguments
+    set req.url = std.querysort(req.url);
+
+    # Allow purging
+    if (req.method == "PURGE") {
+        if (!client.ip ~ purge) {
+            return (synth(405, "Method not allowed"));
+        }
+        if (!req.http.X-Magento-Tags-Pattern && !req.http.X-Pool) {
+            return (synth(400, "X-Magento-Tags-Pattern or X-Pool header required"));
+        }
+        if (req.http.X-Magento-Tags-Pattern) {
+          ban("obj.http.X-Magento-Tags ~ " + req.http.X-Magento-Tags-Pattern);
+        }
+        if (req.http.X-Pool) {
+          ban("obj.http.X-Pool ~ " + req.http.X-Pool);
+        }
+        return (synth(200, "Purged"));
+    }
+
+    # Only cache GET and HEAD requests
+    if (req.method != "GET" && req.method != "HEAD") {
+        return (pass);
+    }
+
+    # Pass if we have a no-cache cookie
+    if (req.http.Cookie ~ "NO_CACHE=") {
+        return (pass);
+    }
+
+    # Bypass for customer/admin/session-related requests
+    if (req.url ~ "^/customer" || req.url ~ "^/admin" || req.url ~ "^/checkout" || req.url ~ "^/sales/order") {
+        return (pass);
+    }
+
+    # Bypass for CMS preview
+    if (req.url ~ "(\?|&)preview=") {
+        return (pass);
+    }
+
+    # Skip caching for various sessions and logged-in customer state
+    if (req.http.Cookie ~ "PHPSESSID" ||
+        req.http.Cookie ~ "customer-id" ||
+        req.http.Cookie ~ "private_content_version") {
+        return (pass);
+    }
+
+    # Remove all cookies except the ones needed
+    if (req.http.Cookie) {
+        set req.http.Cookie = ";" + req.http.Cookie;
+        set req.http.Cookie = regsuball(req.http.Cookie, "; +", ";");
+        set req.http.Cookie = regsuball(req.http.Cookie, ";(PHPSESSID|form_key|customer-id)=", "; \1=");
+        set req.http.Cookie = regsuball(req.http.Cookie, ";[^ ][^;]*", "");
+        set req.http.Cookie = regsuball(req.http.Cookie, "^[; ]+|[; ]+$", "");
+
+        if (req.http.Cookie == "") {
+            unset req.http.Cookie;
+        }
+    }
+
+    # Cache static files
+    if (req.url ~ "^/(media|static)/") {
+        # Static files should not have sessions
+        unset req.http.Cookie;
+        return (hash);
+    }
+    
+    return (hash);
+}
+
+sub vcl_hash {
+    if (req.http.Cookie ~ "X-Magento-Vary=") {
+        hash_data(regsub(req.http.Cookie, "^.*?X-Magento-Vary=([^;]+);*.*$", "\1"));
+    }
+    
+    # For mobile detection
+    if (req.http.User-Agent ~ "mobile|android|kindle|silk|midp|phone|mobi|wap|opera mini") {
+        hash_data("mobile");
+    }
+    
+    # Store the URL and the host separately
+    hash_data(req.url);
+    
+    if (req.http.host) {
+        hash_data(req.http.host);
+    } else {
+        hash_data(server.ip);
+    }
+    
+    return (lookup);
+}
+
+sub vcl_backend_response {
+    # Set ban-lurker headers
+    set beresp.http.X-Url = bereq.url;
+    set beresp.http.X-Host = bereq.http.host;
+    
+    # Cache pages with 5XX errors for 1 minute
+    if (beresp.status >= 500) {
+        set beresp.ttl = 60s;
+        return (deliver);
+    }
+    
+    # Don't cache private/no-cache/no-store responses
+    if (beresp.http.Cache-Control ~ "private|no-cache|no-store") {
+        set beresp.ttl = 0s;
+        set beresp.uncacheable = true;
+    }
+    
+    # Don't cache Set-Cookie responses
+    if (beresp.http.Set-Cookie) {
+        set beresp.uncacheable = true;
+    }
+    
+    # Set reasonable timeouts for various content types
+    if (bereq.url ~ "^/(media|static)/") {
+        set beresp.ttl = 1d;
+    } elseif (bereq.url ~ "\.(css|js|html|xml)$") {
+        set beresp.ttl = 1h;
+    } else {
+        set beresp.ttl = 1h;
+    }
+    
+    # Grace period for serving stale content during backend failures
+    set beresp.grace = 1h;
+    
+    return (deliver);
+}
+
+sub vcl_deliver {
+    # Remove server and sensitive headers
+    unset resp.http.X-Varnish;
+    unset resp.http.Via;
+    unset resp.http.X-Powered-By;
+    unset resp.http.Server;
+    
+    # Debug headers (disabled by default)
+    # set resp.http.X-Cache = obj.hits > 0 ? "HIT" : "MISS";
+    # set resp.http.X-Cache-Hits = obj.hits;
+    
+    return (deliver);
+}
